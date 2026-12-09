@@ -1,0 +1,17 @@
+/*
+!/.gitignore
+!/README.md
+!/RELEASING.md
+!/VoyageAngler.spec
+!/package_release.py
+!/src/
+/src/*
+!/src/app.py
+!/src/control.py
+!/src/desktop.py
+!/src/overlay.py
+!/src/vision.py
+!/src/requirements.txt
+!/src/ui.npz
+!/src/guide.png
+!/src/使用说明.txt
