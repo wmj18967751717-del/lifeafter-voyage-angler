@@ -5,7 +5,7 @@ a = Analysis(
     ['src/app.py'],
     pathex=[],
     binaries=[],
-    datas=[('src/ui.npz', '.'), ('src/guide.png', '.')],
+    datas=[('src/ui.npz', '.'), ('src/guide.png', '.'), ('src/rail.onnx', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

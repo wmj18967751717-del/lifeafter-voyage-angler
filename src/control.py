@@ -8,6 +8,7 @@ class Options:
     hook: bool = True
     skill: bool = True
     skill_threshold: int = 4
+    occlusion_assist: bool = False
 
 
 class Controller:
@@ -42,6 +43,7 @@ class Controller:
         self.switches=deque()
         self.travel_speed={False:165.,True:165.}
         self.hold = False
+        self.hidden_anchor = None
         self.status = '正在定位'
 
     def resync(self, now):
@@ -142,6 +144,8 @@ class Controller:
         return previous+weight*(measured-previous)
 
     def step(self,r,t,opt,sampled_at=None):
+        if not (opt.occlusion_assist and r.rail_visible and not r.bar and r.circle is not None):
+            self.hidden_anchor=None
         first,self.first=self.first,False
         self.skill_with_mouse=False
         if r.focus is not None:
@@ -267,6 +271,15 @@ class Controller:
             self.was_waiting=self.bite_latched=True
         if r.rail_visible and not r.bar:
             self.status='搏鱼条仍在，重新定位鱼'
+            if opt.occlusion_assist and r.circle is not None:
+                if self.hidden_anchor is None:
+                    last_fish=self.previous[1] if self.previous and t-self.fight_at<.14 else r.circle
+                    self.hidden_anchor=max(342.,min(617.,last_fish))
+                gap=self.hidden_anchor-r.circle
+                if abs(gap)>4.:
+                    self.hold=gap>0
+                self.previous=None
+                return 'hold' if self.hold else 'release'
             if t-self.fight_at>=.05:
                 self.hold=False
                 self.previous=None

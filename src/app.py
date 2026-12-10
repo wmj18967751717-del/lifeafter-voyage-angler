@@ -117,6 +117,11 @@ class App:
                            command=self.change_threshold,font=(FONT,9),fg=INK,bg=PANEL,
                            activebackground=PANEL,activeforeground=SEA,selectcolor='#294350',
                            padx=1,pady=0,bd=0).pack(side='left')
+        self.assist=tk.BooleanVar(root,value=False)
+        tk.Checkbutton(side,text='遮挡辅助（试验）',variable=self.assist,
+                       command=lambda:setattr(self.engine.options,'occlusion_assist',self.assist.get()),
+                       bg=PANEL,fg=INK,selectcolor='#294350',activebackground=PANEL,
+                       activeforeground=SEA,font=(FONT,10),anchor='w',bd=0).pack(fill='x',pady=(5,0))
         tk.Frame(side,bg='#344550',height=1).pack(fill='x',pady=7)
         label(side,'站间休息',10,GOLD,bold=True).pack(anchor='w')
         label(side,'空格启停。本站结束后，选好物资再按空格。',9,DIM,wraplength=145,justify='left').pack(anchor='w',pady=(3,0))
@@ -288,7 +293,10 @@ if __name__=='__main__':
     if '--self-test' in sys.argv:
         # Initialize both views and assets without capturing a window or sending input.
         from vision import Vision
-        Vision()
+        import numpy as np
+        detector=Vision().occluded_fight
+        empty=np.zeros((535,960,3),np.uint8)
+        assert detector.locate(empty,empty[:,:,0]) is None and not detector.unavailable
         assert Path(__file__).with_name('guide.png').is_file()
         app.show(1)
         window.update_idletasks()

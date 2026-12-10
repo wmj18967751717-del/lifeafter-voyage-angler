@@ -120,6 +120,8 @@ class Engine:
         self.worker=None
         self.lock=Lock()
         self.held=False
+        self.left_edge_since=None
+        self.left_edge_retried=False
         self.tap_up_at=None
         self.tap_released_at=float('-inf')
         self.q_release_at=None
@@ -162,6 +164,8 @@ class Engine:
 
     def release(self):
         self.release_mouse()
+        self.left_edge_since=None
+        self.left_edge_retried=False
         if self.q_release_at is not None:
             send('qup')
             self.q_release_at=None
@@ -171,7 +175,30 @@ class Engine:
         with self.lock:
             self.release()
 
-    def output(self,act,hwnd,skip_point=None,interrupt_tap=False,also_skill=False):
+    def stalled_hold(self,act,reading):
+        # With the button continuously down, a ring still pinned at the left
+        # stop cannot be following a clearly visible fish far to the right.
+        if act!='hold' or not self.held or not self.options.occlusion_assist:
+            self.left_edge_since=None
+            self.left_edge_retried=False
+            return False
+        if not reading or not reading.bar or reading.circle is None or reading.fish is None:
+            self.left_edge_since=None
+            return False
+        if reading.circle>330 or reading.fish-reading.circle<40:
+            self.left_edge_since=None
+            if reading.circle>340:
+                self.left_edge_retried=False
+            return False
+        now=monotonic()
+        if self.left_edge_since is None:
+            self.left_edge_since=now
+        if now-self.left_edge_since<.30 or self.left_edge_retried:
+            return False
+        self.left_edge_retried=True
+        return True
+
+    def output(self,act,hwnd,skip_point=None,interrupt_tap=False,also_skill=False,reading=None):
         with self.lock:
             if self.stop.is_set() or U.GetForegroundWindow()!=hwnd:
                 self.release()
@@ -184,6 +211,10 @@ class Engine:
                 self.release_mouse()
             if act!='hold' and self.held:
                 self.release_mouse()
+            if self.stalled_hold(act,reading):
+                self.release_mouse()
+                if self.stop.wait(.025) or self.stop.is_set() or U.GetForegroundWindow()!=hwnd:
+                    return False
             if act in ('cast','recast_tap','hook') or (act=='hold' and not self.held):
                 point=W.POINT()
                 if not U.GetCursorPos(C.byref(point)):
@@ -304,14 +335,17 @@ class Engine:
                         calibrated=False
                     seeking_bite=control.recasting or (vision.rail_y is None and
                                  (control.first or control.after_cast or control.was_waiting))
-                    r=vision.read(frame,seeking_bite=seeking_bite)
+                    assist=(self.options.occlusion_assist and control.skip_at is None and
+                            (control.fighting or (control.bite_latched and not control.recasting)))
+                    acquire=(self.options.occlusion_assist and control.recasting and control.skip_at is None)
+                    r=vision.read(frame,seeking_bite=seeking_bite,assist=assist,acquire=acquire)
                     # The first action never waits for template calibration.
                     if (not control.first and not calibrated and not (r.bite or r.bar or r.rail_visible or r.bar_ended)
                             and start>=next_align):
                         next_align=start+.65
                         if vision.calibrate(frame):
                             calibrated=True
-                            r=vision.read(frame,seeking_bite=seeking_bite)
+                            r=vision.read(frame,seeking_bite=seeking_bite,assist=assist,acquire=acquire)
                     check_king=(control.skip_at is not None or control.fighting or r.bar_ended or
                                 control.recasting or (not r.waiting and not r.bite and
                                 (control.after_cast or (control.first and not r.active))))
@@ -328,7 +362,7 @@ class Engine:
                         self.events.put(control.status)
                         break
                     if self.output(act,hwnd,r.skip,interrupt_tap=r.bite or r.skip_pending,
-                                   also_skill=control.skill_with_mouse) is False:
+                                   also_skill=control.skill_with_mouse,reading=r) is False:
                         if act=='skip':
                             control.skip_at=None
                         visible=False

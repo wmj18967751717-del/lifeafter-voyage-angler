@@ -3,6 +3,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from occluded_fight import OccludedFight
 
 
 @dataclass
@@ -86,6 +87,7 @@ class Vision:
             self.bangs=[(t,t>max(65,.67*t.max())) for t in self.bangs]
             self.triples=[(t,t>max(65,.67*t.max())) for t in self.triples]
         fish=self.tpl['fish_free']
+        self.occluded_fight = OccludedFight(fish)
         self.fish_templates=[cv2.resize(fish,None,fx=s,fy=s) for s in (1.,.78,1.16)]
         angles=np.arange(24)*np.pi/12
         self.disk_x=np.rint(21*np.cos(angles)).astype(int)
@@ -339,7 +341,7 @@ class Vision:
                         return True
         return False
 
-    def client_bite(self,frame):
+    def client_bite(self,frame,banner=False):
         # The cue follows the character horizontally. The supplied strip spans
         # about 14–41% of client height; keep a margin for the animated glyph.
         _,top,_,bottom=self.frame_viewport(frame)
@@ -348,7 +350,33 @@ class Vision:
         h,w=band.shape[:2]
         image=band if w==960 else cv2.resize(band,(960,max(1,round(960*h/w))),
                                               interpolation=cv2.INTER_AREA if w>960 else cv2.INTER_LINEAR)
-        return self.bite_prompt(image,cv2.cvtColor(image,cv2.COLOR_BGR2HSV))
+        hsv=cv2.cvtColor(image,cv2.COLOR_BGR2HSV)
+        if self.bite_prompt(image,hsv):
+            return True
+        if not banner:
+            return False
+        # Dark blue water can connect the old color mask to the UI. Use only
+        # bright blue strokes to find candidates, then verify all three glyphs.
+        bright=cv2.inRange(hsv,(90,98,165),(116,255,255))
+        groups=cv2.dilate(bright,np.ones((5,9),np.uint8))
+        for contour in cv2.findContours(groups,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)[0]:
+            x,y,w,h=cv2.boundingRect(contour)
+            if not (24<=w<=100 and 18<=h<=86 and .85<=w/h<=2.25):
+                continue
+            x0,y0=max(0,x-10),max(0,y-10)
+            patch=image[y0:y+h+10,x0:x+w+10]
+            chroma=cv2.subtract(patch[:,:,0],patch[:,:,2])
+            for tpl,core in self.triples:
+                score,(px,py)=match(chroma,tpl)
+                if score<.80:
+                    continue
+                ox,oy=x0+px,y0+py
+                ink=bright[oy:oy+tpl.shape[0],ox:ox+tpl.shape[1]]
+                thirds=np.array_split(core,3,axis=1)
+                if all(np.mean(part[mask])>=125 for part,mask in
+                       zip(np.array_split(ink,3,axis=1),thirds)):
+                    return True
+        return False
 
     def focus_meter(self,img,g,hsv):
         label_area=g[122:225,307:450]
@@ -446,7 +474,7 @@ class Vision:
                 return None
         return count
 
-    def read(self, frame, seeking_bite=False):
+    def read(self, frame, seeking_bite=False, assist=False, acquire=False):
         r = Reading()
         if self.transform is None or frame.shape[:2] != self.shape:
             return r
@@ -464,11 +492,33 @@ class Vision:
             score,(x,y)=match(area,tpl)
             icon=hsv[top+y:top+y+tpl.shape[0],432+x:432+x+tpl.shape[1]]
             r.buff=score>.70 and cv2.inRange(icon,(33,52,52),(88,255,255)).mean()>34
-        if seeking_bite and self.client_bite(frame):
+        banner=(assist or acquire) and not r.zero and r.focus is not None and self.occluded_fight.has_banner(hsv)
+        if seeking_bite and self.client_bite(frame,banner=banner):
             r.active=r.waiting=r.bite=True
             r.reward=r.focus is not None and self.catch_reward(g,hsv)
             r.seconds=self.station_seconds(g,img)
             return r
+        if banner:
+            overlap=self.occluded_fight.locate(img,g)
+            # A late scorecard may arrive before we latched the bite. A YOLO
+            # ring plus a real end cap on the same row identifies the new fight.
+            if overlap is not None and not assist:
+                (quality,row),_=self.rail_caps(g,overlap[1])
+                if quality<.64 or abs(row-overlap[1])>5:
+                    overlap=None
+            if overlap is not None and (seeking_bite or not self.client_bite(frame)):
+                self.set_assisted_track(r,overlap)
+                r.seconds=self.station_seconds(g,img)
+                return r
+            if assist and self.rail_confirmed and self.rail_y is not None and overlap is None:
+                # During a change of scorecards the ring may vanish for a frame
+                # while the pointed end of this same rail is still visible.
+                (quality,row),_=self.rail_caps(g,self.rail_y)
+                if quality>=.60 and abs(row-self.rail_y)<=5:
+                    self.rail_y=row
+                    r.rail_visible=r.waiting=r.active=True
+                    r.seconds=self.station_seconds(g,img)
+                    return r
         tracked_before=self.rail_y is not None
         if self.rail_y is not None:
             cy=self.rail_y
@@ -478,6 +528,12 @@ class Vision:
                 return r
             if ((self.rail_edges(g,cy) or self.rail_caps(g,cy)[1])
                     and not self.catch_reward(g,hsv)):
+                if assist and not banner and not r.zero and r.focus is not None:
+                    # At the travel limit the ring can go dark. The legacy
+                    # tracker still sees the rail, so retry only its missing pair.
+                    pair=self.occluded_fight.locate(img,g)
+                    if pair is not None and pair[2] is not None and abs(pair[1]-cy)<=6:
+                        self.set_assisted_track(r,pair)
                 self.rail_confirmed=True
                 r.active=r.waiting=r.rail_visible=True
                 r.seconds=self.station_seconds(g,img)
@@ -531,6 +587,13 @@ class Vision:
                 r.idle=False
         r.bar_ended=tracked_before and not (r.bar or r.rail_visible)
         return r
+
+    def set_assisted_track(self,r,pair):
+        r.circle,self.rail_y,r.fish=pair
+        self.circle_x=r.circle
+        self.rail_confirmed=True
+        r.bar=r.fish is not None
+        r.rail_visible=r.waiting=r.active=True
 
     def track(self,g,hsv,cy,r,near=None):
         left,right=261,700

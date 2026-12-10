@@ -11,6 +11,8 @@
 !/src/desktop.py
 !/src/overlay.py
 !/src/vision.py
+!/src/occluded_fight.py
+!/src/rail.onnx
 !/src/requirements.txt
 !/src/ui.npz
 !/src/guide.png
